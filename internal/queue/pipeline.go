@@ -481,7 +481,15 @@ func (m *Manager) pick(ctx context.Context, j *Job, playing, browser []string, p
 					m.note(j, "could not read embedded player %s: %v", f, err)
 					continue
 				}
-				add(page.Find(data, final), final.String())
+				found := page.Find(data, final)
+				if api := page.StreamAPI(final); len(found) == 0 && api != "" {
+					// The player loads its stream from a JSON API.
+					h.Set("Referer", final.String())
+					if data, apiURL, err := m.client.Fetch(ctx, api, h, maxPage); err == nil {
+						found = page.Find(data, apiURL)
+					}
+				}
+				add(found, final.String())
 			}
 		}
 	}

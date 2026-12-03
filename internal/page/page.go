@@ -26,10 +26,16 @@ var (
 	relURLRe    = regexp.MustCompile(`["'](/[^\s"'<>()\\]+)["']`)
 	heightRe    = regexp.MustCompile(`(?:^|\D)(2160|1440|1080|720|540|480|360|240)(?:p|\D|$)`)
 	extraRe     = regexp.MustCompile(`(?i)preview|trailer|teaser|thumb|sprite|promo|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)`)
+	// embedPathRe matches the path of an embedded player page: /e/ID, /embed/ID
+	// or /embed-ID.html.
+	embedPathRe = regexp.MustCompile(`(?i)^/(?:e|embed)(?:/[a-z0-9_-]+/?|-[a-z0-9_-]+\.html)$`)
+	// streamIDRe is the ID in an /e/ID player path.
+	streamIDRe = regexp.MustCompile(`(?i)^/e/([a-z0-9_-]+)/?$`)
 )
 
-// unescaper undoes the escaping found in JSON and inline scripts.
-var unescaper = strings.NewReplacer(`\/`, `/`, `/`, `/`, `/`, `/`, `&`, `&`, `=`, `=`, `=`, `=`)
+// unescaper undoes the escaping found in JSON and inline scripts, including
+// JSON that was escaped twice to sit in an HTML attribute (`\\\/`, `\u0022`).
+var unescaper = strings.NewReplacer(`\\\/`, `/`, `\/`, `/`, `\u0022`, `"`, `\u0026`, `&`, `\u002F`, `/`, `\u002f`, `/`, `\u003D`, `=`, `\u003d`, `=`)
 
 // Title returns og:title, twitter:title or <title>, or "".
 func Title(data []byte) string {
@@ -67,17 +73,40 @@ func Find(data []byte, base *url.URL) []string {
 	return Clean(raw, base, false)
 }
 
-// Iframes returns the http(s) iframe sources in a page, resolved against base.
+// Iframes returns the embedded players in a page, resolved against base: the
+// http(s) iframe sources, then player URLs (/e/ID, /embed/ID) found in scripts
+// and attributes, for players whose iframe src is set in JavaScript.
 func Iframes(data []byte, base *url.URL) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, m := range iframeRe.FindAllSubmatch(data, -1) {
-		if u := resolve(html.UnescapeString(string(m[1])+string(m[2])), base); u != "" && !seen[u] {
+	add := func(s string) {
+		if u := resolve(s, base); u != "" && !seen[u] {
 			seen[u] = true
 			out = append(out, u)
 		}
 	}
+	for _, m := range iframeRe.FindAllSubmatch(data, -1) {
+		add(html.UnescapeString(string(m[1]) + string(m[2])))
+	}
+	text := html.UnescapeString(unescaper.Replace(string(data)))
+	for _, s := range absURLRe.FindAllString(text, -1) {
+		if p, err := url.Parse(s); err == nil && embedPathRe.MatchString(p.Path) {
+			add(s)
+		}
+	}
 	return out
+}
+
+// StreamAPI returns the JSON endpoint that an /e/ID player page loads its
+// stream from (/stream?id=ID, with the page's query), or "" for other pages.
+func StreamAPI(embed *url.URL) string {
+	m := streamIDRe.FindStringSubmatch(embed.Path)
+	if m == nil {
+		return ""
+	}
+	q := embed.Query()
+	q.Set("id", m[1])
+	return (&url.URL{Scheme: embed.Scheme, Host: embed.Host, Path: "/stream", RawQuery: q.Encode()}).String()
 }
 
 // Clean resolves URLs against base and keeps unique http(s) URLs whose path

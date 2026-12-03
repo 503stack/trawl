@@ -51,6 +51,28 @@ func TestIframes(t *testing.T) {
 	if !slices.Equal(got, []string{"https://player.example/embed/9"}) {
 		t.Errorf("Iframes = %q", got)
 	}
+	// An iframe whose src is set from script: the player URL sits in JSON
+	// escaped into an HTML attribute.
+	page := `<div x-data="player(JSON.parse('[{\u0022url\u0022:\u0022https:\\\/\\\/emb.example\\\/e\\\/ZK4?poster=p\u0022}]'))">
+<iframe :src="ep.url"></iframe></div><a href="/en/v/other">x</a><script>go("https://emb.example/embed-x1.html")</script>`
+	got = Iframes([]byte(page), base)
+	if !slices.Equal(got, []string{"https://emb.example/e/ZK4?poster=p", "https://emb.example/embed-x1.html"}) {
+		t.Errorf("Iframes(scripted) = %q", got)
+	}
+}
+
+func TestStreamAPI(t *testing.T) {
+	cases := map[string]string{
+		"https://emb.example/e/ZK4?poster=p": "https://emb.example/stream?id=ZK4&poster=p",
+		"https://emb.example/e/ZK4/":         "https://emb.example/stream?id=ZK4",
+		"https://emb.example/embed/ZK4":      "",
+	}
+	for in, want := range cases {
+		u, _ := url.Parse(in)
+		if got := StreamAPI(u); got != want {
+			t.Errorf("StreamAPI(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestBest(t *testing.T) {

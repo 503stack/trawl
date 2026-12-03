@@ -249,6 +249,23 @@ func TestPageExtraction(t *testing.T) {
 <script>var cfg = {"poster":"\/img\/p.jpg","file":"\/files\/movie.mp4","trailer":"\/files\/trailer.mp4"}</script>`))
 	mux.Handle("/outer", page(`<title>Outer</title></head><body><iframe src="/embed/1"></iframe>`))
 	mux.Handle("/embed/1", page(`</head><body><video src="files/movie.mp4"></video>`))
+	// A player that sets its iframe src from script, with the embed URL in a
+	// JSON attribute, and an /e/ID page that loads its stream from /stream?id=ID.
+	mux.HandleFunc("/scripted", func(w http.ResponseWriter, r *http.Request) {
+		esc := strings.ReplaceAll(srvURL, "/", `\\\/`)
+		page(`<title>Scripted</title></head><body>
+<div x-data="player(JSON.parse('[{\u0022url\u0022:\u0022`+esc+`\\\/e\\\/AB12?poster=x\u0022}]'))">
+<iframe :src="currentEpisode?.url"></iframe></div>`)(w, r)
+	})
+	mux.Handle("/e/AB12", page(`</head><body><div id="player"></div><script type="module" src="/app.js"></script>`))
+	mux.HandleFunc("/stream", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") != "AB12" || r.URL.Query().Get("poster") != "x" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"status":"ok","media":{"stream":"`+srvURL+`/s/AB12/video.mp4","vtt":"`+srvURL+`/s/AB12/preview.vtt"}}`)
+	})
+	mux.Handle("/s/AB12/video.mp4", file("/e/AB12?poster=x"))
 	mux.Handle("/empty", page(`<title>Nothing here</title></head><body>`))
 	// Like sites whose player sets src from script: only hover previews in the HTML.
 	mux.Handle("/previews", page(`<title>Previews</title></head><body><video id="player" src=""></video>
@@ -283,6 +300,10 @@ func TestPageExtraction(t *testing.T) {
 	req = base
 	req.PageURL = srvURL + "/outer"
 	check("iframe", req, "Outer.mp4", srvURL+"/embed/files/movie.mp4")
+
+	req = base
+	req.PageURL = srvURL + "/scripted"
+	check("scripted iframe and stream API", req, "Scripted.mp4", srvURL+"/s/AB12/video.mp4")
 
 	// Bookmarklet: the page has nothing, the browser saw the file load.
 	req = base
