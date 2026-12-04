@@ -8,7 +8,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/trawl .
 
-FROM docker.io/library/alpine:3.24
+FROM docker.io/library/alpine:3.25
 RUN apk add --no-cache ffmpeg ca-certificates tzdata \
  && mkdir -p /data /downloads \
  && chown 1000:1000 /data /downloads
