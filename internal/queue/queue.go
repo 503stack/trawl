@@ -57,6 +57,10 @@ type Request struct {
 	// URL empty and nothing playing, trawl picks the best of these and the
 	// page's own.
 	Candidates []string `json:"candidates,omitempty"`
+	// Frames are the iframe sources the bookmarklet found on the page. They
+	// are scanned as embedded players when the page has no video of its own,
+	// also when trawl cannot read the page (bot protection).
+	Frames []string `json:"frames,omitempty"`
 }
 
 // Job is a request plus its progress and result.
@@ -173,6 +177,7 @@ func (m *Manager) Add(req Request) (Job, error) {
 	}
 	req.Playing = req.Playing[:min(len(req.Playing), 10)]
 	req.Candidates = req.Candidates[:min(len(req.Candidates), 50)]
+	req.Frames = req.Frames[:min(len(req.Frames), 10)]
 	if _, ok := m.cfg.Folder(req.Folder); !ok {
 		return Job{}, fmt.Errorf("unknown folder %q", req.Folder)
 	}

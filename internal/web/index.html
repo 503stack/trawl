@@ -96,21 +96,25 @@ async function api(method, path, body) {
   return r.status === 204 ? null : r.json();
 }
 
-// Prefill from bookmarklet / links: ?url=…&page=…&title=…&vid=…&cand=…
+// Prefill from bookmarklet / links: ?url=…&page=…&title=…&vid=…&cand=…&frame=…
 const qs = new URLSearchParams(location.search);
 if (qs.get('url')) $('#urls').value = qs.get('url');
 if (qs.get('page')) $('#page').value = qs.get('page');
 if (qs.get('title')) $('#name').value = qs.get('title');
 // Video and playlist URLs the browser loaded on the page; sent with a job that has no URL.
-let cands = { page: qs.get('page') || '', playing: qs.getAll('vid'), urls: qs.getAll('cand') };
+let cands = { page: qs.get('page') || '', playing: qs.getAll('vid'), urls: qs.getAll('cand'), frames: qs.getAll('frame') };
 if (cands.playing.length) $('#formmsg').textContent = 'found the video playing on the page; press Download';
 else if (cands.urls.length) $('#formmsg').textContent = `the page loaded ${cands.urls.length} video link(s); press Download to pick the best`;
+else if (cands.frames.length) $('#formmsg').textContent = `found ${cands.frames.length} embedded player(s) on the page; press Download`;
 if (qs.toString()) history.replaceState(null, '', location.pathname);
 
 // The bookmarklet runs on the video page. It sends the source of every visible
 // or playing <video> element (whatever its extension, e.g. a site's ".vid"),
 // then the playlists and files the page loaded (performance entries), so URLs
-// built in JavaScript are found too. It opens trawl with them in a new tab (or
+// built in JavaScript are found too, and the sources of the visible iframes,
+// largest first: a player in a cross-origin iframe hides its <video> from the
+// page, and trawl may not be able to read the page itself (bot protection).
+// It opens trawl with them in a new tab (or
 // in this one if pop-ups are blocked), so the video page stays open.
 function bookmarklet(target) {
   const media = /\.(m3u8|mp4|m4v|webm|mov|mkv|vid)$/i, vids = [], lists = [], files = [];
@@ -131,9 +135,15 @@ function bookmarklet(target) {
     .sort((a, b) => (b.playing - a.playing) || (b.area - a.area))
     .forEach(({ v }) => { add(v.currentSrc || '', true); add(v.src || '', true); v.querySelectorAll('source').forEach(s => add(s.src, true)); });
   performance.getEntriesByType('resource').forEach(e => add(e.name, false));
+  const frames = [...document.querySelectorAll('iframe')]
+    .map(f => ({ src: f.src, area: f.offsetWidth * f.offsetHeight }))
+    .filter(x => /^https?:/.test(x.src) && x.area > 0)
+    .sort((a, b) => b.area - a.area).map(x => x.src)
+    .filter((u, i, a) => a.indexOf(u) === i);
   let q = '?page=' + encodeURIComponent(location.href) + '&title=' + encodeURIComponent(document.title);
   vids.slice(0, 5).forEach(u => q += '&vid=' + encodeURIComponent(u));
   lists.concat(files).slice(0, 20).forEach(u => q += '&cand=' + encodeURIComponent(u));
+  frames.slice(0, 5).forEach(u => q += '&frame=' + encodeURIComponent(u));
   const w = window.open(target + q, '_blank');
   if (!w) location.href = target + q;
 }
@@ -155,11 +165,11 @@ $('#form').addEventListener('submit', async e => {
     if (!urls.length) {
       if (!base.page_url) throw new Error('paste a URL, or a page URL to find the video on');
       urls.push('');
-      if (cands.page === base.page_url) { base.playing = cands.playing; base.candidates = cands.urls; }
+      if (cands.page === base.page_url) { base.playing = cands.playing; base.candidates = cands.urls; base.frames = cands.frames; }
     }
     for (const url of urls) { await api('POST', '/api/jobs', { ...base, url }); ok++; }
     $('#urls').value = ''; $('#page').value = ''; $('#name').value = '';
-    cands = { page: '', playing: [], urls: [] };
+    cands = { page: '', playing: [], urls: [], frames: [] };
     $('#formmsg').className = 'muted'; $('#formmsg').textContent = `queued ${ok}`;
   } catch (err) { $('#formmsg').className = 'err'; $('#formmsg').textContent = err.message; }
   refresh();

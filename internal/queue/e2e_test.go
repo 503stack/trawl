@@ -305,6 +305,25 @@ func TestPageExtraction(t *testing.T) {
 	req.PageURL = srvURL + "/scripted"
 	check("scripted iframe and stream API", req, "Scripted.mp4", srvURL+"/s/AB12/video.mp4")
 
+	// The page sits behind a bot challenge trawl cannot pass; the bookmarklet
+	// saw the player's iframe, which can be read with the page as Referer.
+	mux.HandleFunc("/guarded", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Just a moment...", http.StatusForbidden)
+	})
+	mux.HandleFunc("/player/9/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Referer() != srvURL+"/guarded" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		page(`</head><body><video><source src="/pv/9/720.mp4"></video>`)(w, r)
+	})
+	mux.Handle("/pv/9/720.mp4", file("/player/9/"))
+	req = base
+	req.PageURL = srvURL + "/guarded"
+	req.Name = "guarded"
+	req.Frames = []string{srvURL + "/player/9/", "about:blank"}
+	check("browser iframe, page unreadable", req, "guarded.mp4", srvURL+"/pv/9/720.mp4")
+
 	// Bookmarklet: the page has nothing, the browser saw the file load.
 	req = base
 	req.PageURL = srvURL + "/watch"

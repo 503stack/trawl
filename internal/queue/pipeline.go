@@ -66,7 +66,7 @@ func (m *Manager) pipeline(ctx context.Context, j *Job, r *run) error {
 		err error
 	)
 	if req.URL == "" {
-		cands, err := m.pick(ctx, j, req.Playing, req.Candidates, pg, hdr)
+		cands, err := m.pick(ctx, j, req.Playing, req.Candidates, req.Frames, pg, hdr)
 		if err != nil {
 			return err
 		}
@@ -82,7 +82,7 @@ func (m *Manager) pipeline(ctx context.Context, j *Job, r *run) error {
 			if title == "" {
 				title = page.Title(p.data)
 			}
-			if cands, err := m.pick(ctx, j, nil, nil, p, hdr); err == nil {
+			if cands, err := m.pick(ctx, j, nil, nil, nil, p, hdr); err == nil {
 				os.Remove(dl.path)
 				r.bytes.Store(0)
 				r.total.Store(0)
@@ -448,10 +448,12 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 }
 
 // pick chooses the videos to download, best first, from the URLs the
-// bookmarklet saw in the browser and those in the page's HTML. When the page
-// has none, it looks in up to three iframes (embedded players). It returns up
-// to maxTries candidates, none of them previews or ads.
-func (m *Manager) pick(ctx context.Context, j *Job, playing, browser []string, pg *webPage, hdr http.Header) ([]cand, error) {
+// bookmarklet saw in the browser and those in the page's HTML. When there are
+// none, it looks in up to three iframes (embedded players): those the
+// bookmarklet saw, then those in the page's HTML. pg is nil when the page
+// could not be read. It returns up to maxTries candidates, none of them
+// previews or ads.
+func (m *Manager) pick(ctx context.Context, j *Job, playing, browser, browserFrames []string, pg *webPage, hdr http.Header) ([]cand, error) {
 	var list []cand
 	add := func(urls []string, ref string) {
 		for _, u := range urls {
@@ -470,27 +472,50 @@ func (m *Manager) pick(ctx context.Context, j *Job, playing, browser []string, p
 	add(page.Clean(browser, nil, true), "")
 	if pg != nil {
 		add(page.Find(pg.data, pg.url), "")
-		if len(list) == 0 {
-			frames := page.Iframes(pg.data, pg.url)
-			for _, f := range frames[:min(len(frames), 3)] {
-				h := hdr.Clone()
-				h.Set("Referer", pg.url.String())
-				h.Del("Origin")
-				data, final, err := m.client.Fetch(ctx, f, h, maxPage)
-				if err != nil {
-					m.note(j, "could not read embedded player %s: %v", f, err)
-					continue
-				}
-				found := page.Find(data, final)
-				if api := page.StreamAPI(final); len(found) == 0 && api != "" {
-					// The player loads its stream from a JSON API.
-					h.Set("Referer", final.String())
-					if data, apiURL, err := m.client.Fetch(ctx, api, h, maxPage); err == nil {
-						found = page.Find(data, apiURL)
-					}
-				}
-				add(found, final.String())
+	}
+	if len(list) == 0 {
+		var frames []string
+		for _, f := range browserFrames {
+			if isHTTP(f) && !slices.Contains(frames, f) {
+				frames = append(frames, f)
 			}
+		}
+		// The page the iframes sit in: the one read, or the one the browser showed.
+		referer := j.Request.PageURL
+		if pg != nil {
+			referer = pg.url.String()
+			for _, f := range page.Iframes(pg.data, pg.url) {
+				if !slices.Contains(frames, f) {
+					frames = append(frames, f)
+				}
+			}
+		}
+		if len(browserFrames) > 0 {
+			m.note(j, "the browser saw %d embedded player(s)", len(browserFrames))
+		} else if pg == nil {
+			m.note(j, "the browser sent no embedded players: use the bookmarklet from the video page")
+		}
+		for _, f := range frames[:min(len(frames), 3)] {
+			h := hdr.Clone()
+			h.Set("Referer", referer)
+			h.Del("Origin")
+			data, final, err := m.client.Fetch(ctx, f, h, maxPage)
+			if err != nil {
+				m.note(j, "could not read embedded player %s: %v", f, err)
+				continue
+			}
+			found := page.Find(data, final)
+			if api := page.StreamAPI(final); len(found) == 0 && api != "" {
+				// The player loads its stream from a JSON API.
+				h.Set("Referer", final.String())
+				if data, apiURL, err := m.client.Fetch(ctx, api, h, maxPage); err == nil {
+					found = page.Find(data, apiURL)
+				}
+			}
+			if len(found) == 0 {
+				m.note(j, "no video in embedded player %s", f)
+			}
+			add(found, final.String())
 		}
 	}
 	if len(list) == 0 {
