@@ -344,6 +344,12 @@ func TestPageExtraction(t *testing.T) {
 	req.Playing = []string{srvURL + "/cdn/def.vid"}
 	check("playing wins", req, "Described.vid", srvURL+"/cdn/def.vid")
 
+	// The CDN, on another host than the site.
+	cdn := strings.Replace(srvURL, "127.0.0.1", "localhost", 1)
+	if cdn == srvURL {
+		t.Fatalf("test server is not on 127.0.0.1: %s", srvURL)
+	}
+
 	// The playing URL sits behind bot protection; the CDN link it redirects to,
 	// named by a query value, does not.
 	mux.HandleFunc("/get_file/1/x.mp4/", func(w http.ResponseWriter, r *http.Request) {
@@ -354,8 +360,32 @@ func TestPageExtraction(t *testing.T) {
 	req = base
 	req.PageURL = srvURL + "/blocked"
 	req.Playing = []string{srvURL + "/get_file/1/x.mp4/?tok=1"}
-	req.Candidates = []string{srvURL + "/cdn/remote_control.php?file=abc.mp4&acctoken=t"}
-	check("refused, next candidate", req, "Blocked.mp4", srvURL+"/cdn/remote_control.php?file=abc.mp4&acctoken=t")
+	req.Candidates = []string{cdn + "/cdn/remote_control.php?file=abc.mp4&acctoken=t"}
+	check("refused, next candidate", req, "Blocked.mp4", cdn+"/cdn/remote_control.php?file=abc.mp4&acctoken=t")
+
+	// The whole site sits behind bot protection, and its links rank first by
+	// their names; the CDN link on another host is tried once they are refused.
+	mux.HandleFunc("/get_video/", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "challenge", http.StatusForbidden)
+	})
+	mux.Handle("/shielded", page(`<title>Shielded</title></head><body>`))
+	mux.HandleFunc("/st/remote_control.php", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == strings.TrimPrefix(srvURL, "http://") {
+			http.Error(w, "challenge", http.StatusForbidden)
+			return
+		}
+		file("/shielded")(w, r)
+	})
+	req = base
+	req.PageURL = srvURL + "/shielded"
+	req.Playing = []string{srvURL + "/get_video/1/1_720p.mp4/?t=1"}
+	req.Candidates = []string{
+		srvURL + "/get_video/1/1_1080p.mp4/?t=1",
+		srvURL + "/get_video/1/1_480p.mp4/?t=1",
+		srvURL + "/get_video/1/1_360p.mp4/?t=1",
+		cdn + "/st/remote_control.php?file=abc.mp4&acctoken=t",
+	}
+	check("blocked host skipped", req, "Shielded.mp4", cdn+"/st/remote_control.php?file=abc.mp4&acctoken=t")
 
 	req = base
 	req.PageURL = srvURL + "/previews"

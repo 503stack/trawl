@@ -420,15 +420,32 @@ func readPage(dl *download) (*webPage, error) {
 type cand struct{ url, ref string }
 
 // maxTries is how many candidates a job tries when the server refuses one.
+// Candidates on a host that already refused (401, 403) are skipped and do not
+// count.
 const maxTries = 3
+
+// maxCands is how many candidates pick returns for transferFirst to go through.
+const maxCands = 20
 
 // transferFirst downloads the first candidate the server lets through. A
 // refused link (401, 403, 404, 410) moves on to the next one: the URL the
 // browser played can sit behind bot protection that its CDN link does not.
+// Bot protection covers a whole host, so after a 401 or 403 the host's other
+// links are skipped.
 func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string, req Request, hdr http.Header, cands []cand) (*download, error) {
 	var err error
-	for i, c := range cands {
-		if i > 0 {
+	blocked := map[string]bool{}
+	tries := 0
+	for _, c := range cands {
+		u, perr := url.Parse(c.url)
+		if perr == nil && blocked[u.Host] {
+			continue
+		}
+		if tries == maxTries {
+			break
+		}
+		tries++
+		if tries > 1 {
 			m.note(j, "trying the next candidate: %s", c.url)
 			m.update(j, func(j *Job) { j.Found = c.url })
 			r.bytes.Store(0)
@@ -440,8 +457,9 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 		if err == nil || ctx.Err() != nil || !errors.As(err, &se) || !slices.Contains([]int{401, 403, 404, 410}, se.Code) {
 			return dl, err
 		}
-		if i+1 < len(cands) {
-			m.note(j, "%s: %v", c.url, err)
+		m.note(j, "%s: %v", c.url, err)
+		if perr == nil && (se.Code == 401 || se.Code == 403) {
+			blocked[u.Host] = true
 		}
 	}
 	return nil, err
@@ -451,7 +469,7 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 // bookmarklet saw in the browser and those in the page's HTML. When there are
 // none, it looks in up to three iframes (embedded players): those the
 // bookmarklet saw, then those in the page's HTML. pg is nil when the page
-// could not be read. It returns up to maxTries candidates, none of them
+// could not be read. It returns up to maxCands candidates, none of them
 // previews or ads.
 func (m *Manager) pick(ctx context.Context, j *Job, playing, browser, browserFrames []string, pg *webPage, hdr http.Header) ([]cand, error) {
 	var list []cand
@@ -545,7 +563,7 @@ func (m *Manager) pick(ctx context.Context, j *Job, playing, browser, browserFra
 	}
 	var out []cand
 	for _, u := range urls {
-		if len(out) == maxTries || page.IsExtra(u) {
+		if len(out) == maxCands || page.IsExtra(u) {
 			break
 		}
 		out = append(out, cand{u, ref[u]})
