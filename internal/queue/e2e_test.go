@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -419,5 +420,50 @@ func TestPageExtraction(t *testing.T) {
 
 	if _, err := e.m.Add(Request{}); err == nil {
 		t.Error("empty request accepted")
+	}
+}
+
+// makeMP4 renders a small mp4 of the given length in seconds.
+func makeMP4(t *testing.T, dst string, secs int) {
+	t.Helper()
+	cmd := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=2",
+		"-f", "lavfi", "-i", "sine=frequency=440", "-t", strconv.Itoa(secs), "-c:v", "libx264", "-preset", "ultrafast",
+		"-c:a", "aac", "-shortest", dst)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s", err, out)
+	}
+}
+
+// An ad that the browser loaded is passed over when its length is far from
+// the video's that the browser plays.
+func TestWrongLength(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	makeMP4(t, filepath.Join(dir, "short_1080p.mp4"), 3)
+	makeMP4(t, filepath.Join(dir, "main.mp4"), 60)
+	mux := http.NewServeMux()
+	mux.Handle("/f/", http.StripPrefix("/f/", http.FileServer(http.Dir(dir))))
+	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "challenge", http.StatusForbidden)
+	})
+	e := setup(t, mux)
+	base := Request{PageURL: e.srv.URL + "/page", Name: "clip", Verify: "transfer", Dedupe: "off", Duration: 61}
+
+	// The ad ranks first by its name.
+	req := base
+	req.Candidates = []string{e.srv.URL + "/f/short_1080p.mp4", e.srv.URL + "/f/main.mp4"}
+	j := e.run(t, req)
+	if j.State != Done || j.Found != e.srv.URL+"/f/main.mp4" || j.Media == nil || j.Media.Duration < 50 {
+		t.Fatalf("ad skipped: %s found=%q err=%q notes=%q", j.State, j.Found, j.Error, j.Notes)
+	}
+
+	// Only the ad: fail, rather than save it.
+	req = base
+	req.Candidates = []string{e.srv.URL + "/f/short_1080p.mp4"}
+	j = e.run(t, req)
+	if j.State != Failed || !strings.Contains(j.Error, "wrong length") {
+		t.Fatalf("only ad: %s err=%q", j.State, j.Error)
 	}
 }

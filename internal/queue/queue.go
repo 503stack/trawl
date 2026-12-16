@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -61,6 +62,9 @@ type Request struct {
 	// are scanned as embedded players when the page has no video of its own,
 	// also when trawl cannot read the page (bot protection).
 	Frames []string `json:"frames,omitempty"`
+	// Duration is the length in seconds of the video playing in the browser.
+	// A candidate whose length is far off (an ad) is passed over.
+	Duration float64 `json:"duration,omitempty"`
 }
 
 // Job is a request plus its progress and result.
@@ -178,6 +182,9 @@ func (m *Manager) Add(req Request) (Job, error) {
 	req.Playing = req.Playing[:min(len(req.Playing), 10)]
 	req.Candidates = req.Candidates[:min(len(req.Candidates), 50)]
 	req.Frames = req.Frames[:min(len(req.Frames), 10)]
+	if req.Duration < 0 || math.IsNaN(req.Duration) || math.IsInf(req.Duration, 0) {
+		req.Duration = 0
+	}
 	if _, ok := m.cfg.Folder(req.Folder); !ok {
 		return Job{}, fmt.Errorf("unknown folder %q", req.Folder)
 	}

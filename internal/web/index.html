@@ -96,13 +96,14 @@ async function api(method, path, body) {
   return r.status === 204 ? null : r.json();
 }
 
-// Prefill from bookmarklet / links: ?url=…&page=…&title=…&vid=…&cand=…&frame=…
+// Prefill from bookmarklet / links: ?url=…&page=…&title=…&vid=…&cand=…&frame=…&dur=…
 const qs = new URLSearchParams(location.search);
 if (qs.get('url')) $('#urls').value = qs.get('url');
 if (qs.get('page')) $('#page').value = qs.get('page');
 if (qs.get('title')) $('#name').value = qs.get('title');
 // Video and playlist URLs the browser loaded on the page; sent with a job that has no URL.
-let cands = { page: qs.get('page') || '', playing: qs.getAll('vid'), urls: qs.getAll('cand'), frames: qs.getAll('frame') };
+let cands = { page: qs.get('page') || '', playing: qs.getAll('vid'), urls: qs.getAll('cand'), frames: qs.getAll('frame'),
+             duration: Number(qs.get('dur')) || 0 };
 if (cands.playing.length) $('#formmsg').textContent = 'found the video playing on the page; press Download';
 else if (cands.urls.length) $('#formmsg').textContent = `the page loaded ${cands.urls.length} video link(s); press Download to pick the best`;
 else if (cands.frames.length) $('#formmsg').textContent = `found ${cands.frames.length} embedded player(s) on the page; press Download`;
@@ -129,11 +130,14 @@ function bookmarklet(target) {
     } catch (e) {}
   };
   // Playing videos first, then the largest on screen; hidden ones (hover previews) are skipped.
+  // The length of the first is sent too, so that trawl can tell ads apart.
+  let dur = 0;
   [...document.querySelectorAll('video')]
     .map(v => ({ v, playing: !v.paused || v.currentTime > 0, area: v.offsetWidth * v.offsetHeight }))
     .filter(x => x.playing || x.area > 0)
     .sort((a, b) => (b.playing - a.playing) || (b.area - a.area))
-    .forEach(({ v }) => { add(v.currentSrc || '', true); add(v.src || '', true); v.querySelectorAll('source').forEach(s => add(s.src, true)); });
+    .forEach(({ v }, i) => {
+      if (i === 0 && isFinite(v.duration) && v.duration > 0) dur = Math.round(v.duration); add(v.currentSrc || '', true); add(v.src || '', true); v.querySelectorAll('source').forEach(s => add(s.src, true)); });
   performance.getEntriesByType('resource').forEach(e => add(e.name, false));
   const frames = [...document.querySelectorAll('iframe')]
     .map(f => ({ src: f.src, area: f.offsetWidth * f.offsetHeight }))
@@ -144,6 +148,7 @@ function bookmarklet(target) {
   vids.slice(0, 5).forEach(u => q += '&vid=' + encodeURIComponent(u));
   lists.concat(files).slice(0, 20).forEach(u => q += '&cand=' + encodeURIComponent(u));
   frames.slice(0, 5).forEach(u => q += '&frame=' + encodeURIComponent(u));
+  if (dur) q += '&dur=' + dur;
   const w = window.open(target + q, '_blank');
   if (!w) location.href = target + q;
 }
@@ -165,11 +170,11 @@ $('#form').addEventListener('submit', async e => {
     if (!urls.length) {
       if (!base.page_url) throw new Error('paste a URL, or a page URL to find the video on');
       urls.push('');
-      if (cands.page === base.page_url) { base.playing = cands.playing; base.candidates = cands.urls; base.frames = cands.frames; }
+      if (cands.page === base.page_url) { base.playing = cands.playing; base.candidates = cands.urls; base.frames = cands.frames; base.duration = cands.duration; }
     }
     for (const url of urls) { await api('POST', '/api/jobs', { ...base, url }); ok++; }
     $('#urls').value = ''; $('#page').value = ''; $('#name').value = '';
-    cands = { page: '', playing: [], urls: [], frames: [] };
+    cands = { page: '', playing: [], urls: [], frames: [], duration: 0 };
     $('#formmsg').className = 'muted'; $('#formmsg').textContent = `queued ${ok}`;
   } catch (err) { $('#formmsg').className = 'err'; $('#formmsg').textContent = err.message; }
   refresh();

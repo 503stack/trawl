@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -437,12 +438,15 @@ const maxCands = 20
 // browser played can sit behind bot protection that its CDN link does not.
 // Bot protection covers a whole host, so after a 401 or 403 the host's other
 // links are skipped. Files whose URLs name no resolution are tried largest
-// first.
+// first. When the browser told the length of the video it plays, a download
+// of another length (an ad) moves on to the next candidate too.
 func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string, req Request, hdr http.Header, cands []cand) (*download, error) {
 	var err error
 	blocked := map[string]bool{}
 	tries := 0
 	sorted := false
+	var wrong []string
+	var wrongErr error
 	for i := 0; i < len(cands); i++ {
 		c := cands[i]
 		u, perr := url.Parse(c.url)
@@ -461,12 +465,22 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 		tries++
 		if tries > 1 {
 			m.note(j, "trying the next candidate: %s", c.url)
-			m.update(j, func(j *Job) { j.Found = c.url })
 			r.bytes.Store(0)
 			r.total.Store(0)
 		}
+		m.update(j, func(j *Job) { j.Found = c.url })
 		var dl *download
 		dl, err = m.transfer(ctx, j, r, work, withReferer(req, hdr, c.ref), c.url)
+		if err == nil && req.Duration > 0 {
+			if d := m.length(ctx, dl); d > 0 && math.Abs(d-req.Duration) > math.Max(req.Duration*0.2, 20) {
+				m.note(j, "%s is %s long, but the browser plays %s: not the video (an ad?)", c.url, media.Clock(d), media.Clock(req.Duration))
+				wrong = append(wrong, media.Clock(d))
+				os.Remove(dl.path)
+				wrongErr = fmt.Errorf("found only videos of the wrong length (%s; the browser plays %s): the video's own link may be blocked, see the notes", strings.Join(wrong, ", "), media.Clock(req.Duration))
+				err = wrongErr
+				continue
+			}
+		}
 		var se *fetch.StatusError
 		if err == nil || ctx.Err() != nil || !errors.As(err, &se) || !slices.Contains([]int{401, 403, 404, 410}, se.Code) {
 			return dl, err
@@ -476,7 +490,25 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 			blocked[u.Host] = true
 		}
 	}
+	if wrongErr != nil {
+		return nil, wrongErr
+	}
 	return nil, err
+}
+
+// length returns a download's length in seconds, or 0 if unknown.
+func (m *Manager) length(ctx context.Context, dl *download) float64 {
+	if dl.isHLS {
+		return dl.expected.Duration
+	}
+	if !media.IsMedia(dl.ctype) {
+		return 0
+	}
+	info, err := media.Probe(ctx, dl.path)
+	if err != nil {
+		return 0
+	}
+	return info.Duration
 }
 
 // maxProbes is how many unnamed files bySize asks for their size.
