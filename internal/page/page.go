@@ -161,6 +161,14 @@ func score(u string) int {
 	return s
 }
 
+// Unnamed reports whether u is a video file whose URL names no resolution
+// (remote_control.php?file=<token>.mp4): it can only be ranked against others
+// like it by size.
+func Unnamed(u string) bool {
+	p, err := url.Parse(u)
+	return err == nil && kind(u) == 1 && !heightRe.MatchString(p.Path)
+}
+
 // IsExtra reports whether a URL looks like a preview, trailer, thumbnail or
 // ad rather than the video itself. Such URLs are never picked automatically.
 func IsExtra(u string) bool {

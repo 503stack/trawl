@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -417,7 +418,11 @@ func readPage(dl *download) (*webPage, error) {
 }
 
 // cand is a video URL and the page it was found on, which becomes the Referer.
-type cand struct{ url, ref string }
+// played marks the URL the browser was playing.
+type cand struct {
+	url, ref string
+	played   bool
+}
 
 // maxTries is how many candidates a job tries when the server refuses one.
 // Candidates on a host that already refused (401, 403) are skipped and do not
@@ -431,18 +436,27 @@ const maxCands = 20
 // refused link (401, 403, 404, 410) moves on to the next one: the URL the
 // browser played can sit behind bot protection that its CDN link does not.
 // Bot protection covers a whole host, so after a 401 or 403 the host's other
-// links are skipped.
+// links are skipped. Files whose URLs name no resolution are tried largest
+// first.
 func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string, req Request, hdr http.Header, cands []cand) (*download, error) {
 	var err error
 	blocked := map[string]bool{}
 	tries := 0
-	for _, c := range cands {
+	sorted := false
+	for i := 0; i < len(cands); i++ {
+		c := cands[i]
 		u, perr := url.Parse(c.url)
 		if perr == nil && blocked[u.Host] {
 			continue
 		}
 		if tries == maxTries {
 			break
+		}
+		if !sorted && !c.played && page.Unnamed(c.url) {
+			sorted = true
+			m.bySize(ctx, j, req, hdr, cands[i:], blocked)
+			c = cands[i]
+			u, perr = url.Parse(c.url)
 		}
 		tries++
 		if tries > 1 {
@@ -465,6 +479,66 @@ func (m *Manager) transferFirst(ctx context.Context, j *Job, r *run, work string
 	return nil, err
 }
 
+// maxProbes is how many unnamed files bySize asks for their size.
+const maxProbes = 5
+
+// bySize reorders the files in cands whose URLs name no resolution, largest
+// first, in the places they hold: copies of a video in different qualities
+// differ in size, and an ad is smaller than the video. The URL the browser
+// played and files whose size is unknown keep their places.
+func (m *Manager) bySize(ctx context.Context, j *Job, req Request, hdr http.Header, cands []cand, blocked map[string]bool) {
+	var idx []int
+	sizes := map[int]int64{}
+	for i, c := range cands {
+		u, err := url.Parse(c.url)
+		if c.played || !page.Unnamed(c.url) || err != nil || blocked[u.Host] {
+			continue
+		}
+		if n := m.size(ctx, withReferer(req, hdr, c.ref), c.url); n > 0 {
+			idx = append(idx, i)
+			sizes[i] = n
+		}
+		if len(sizes) == maxProbes {
+			break
+		}
+	}
+	if len(idx) < 2 {
+		return
+	}
+	order := slices.Clone(idx)
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(sizes[b], sizes[a]) })
+	moved := make([]cand, len(order))
+	var desc []string
+	for k, i := range order {
+		moved[k] = cands[i]
+		desc = append(desc, fmt.Sprintf("%.0f MiB", float64(sizes[i])/(1<<20)))
+	}
+	for k, i := range idx {
+		cands[i] = moved[k]
+	}
+	m.note(j, "%d links name no resolution; trying the largest first (%s)", len(order), strings.Join(desc, ", "))
+}
+
+// size asks for the first byte of a file and returns its total size, or -1.
+func (m *Manager) size(ctx context.Context, hdr http.Header, u string) int64 {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	resp, body, err := m.client.Get(ctx, u, hdr, "bytes=0-0")
+	if err != nil {
+		return -1
+	}
+	body.Close()
+	if resp.StatusCode == http.StatusPartialContent {
+		if _, total, ok := strings.Cut(resp.Header.Get("Content-Range"), "/"); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(total), 10, 64); err == nil {
+				return n
+			}
+		}
+		return -1
+	}
+	return resp.ContentLength
+}
+
 // pick chooses the videos to download, best first, from the URLs the
 // bookmarklet saw in the browser and those in the page's HTML. When there are
 // none, it looks in up to three iframes (embedded players): those the
@@ -475,7 +549,7 @@ func (m *Manager) pick(ctx context.Context, j *Job, playing, browser, browserFra
 	var list []cand
 	add := func(urls []string, ref string) {
 		for _, u := range urls {
-			list = append(list, cand{u, ref})
+			list = append(list, cand{u, ref, false})
 		}
 	}
 	// What the browser was playing beats anything ranked by its URL.
@@ -566,7 +640,7 @@ func (m *Manager) pick(ctx context.Context, j *Job, playing, browser, browserFra
 		if len(out) == maxCands || page.IsExtra(u) {
 			break
 		}
-		out = append(out, cand{u, ref[u]})
+		out = append(out, cand{u, ref[u], u == played})
 	}
 	return out, nil
 }

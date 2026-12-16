@@ -387,6 +387,22 @@ func TestPageExtraction(t *testing.T) {
 	}
 	check("blocked host skipped", req, "Shielded.mp4", cdn+"/st/remote_control.php?file=abc.mp4&acctoken=t")
 
+	// Two CDN links name no resolution: the larger (better quality) is taken,
+	// though the smaller was loaded first.
+	mux.HandleFunc("/st2/remote_control.php", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("file") == "small.mp4" {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(video[:len(video)/2]))
+			return
+		}
+		file("/shielded")(w, r)
+	})
+	req.Name = "Bigger"
+	req.Candidates = []string{
+		cdn + "/st2/remote_control.php?file=small.mp4&acctoken=t",
+		cdn + "/st2/remote_control.php?file=big.mp4&acctoken=t",
+	}
+	check("largest unnamed file", req, "Bigger.mp4", cdn+"/st2/remote_control.php?file=big.mp4&acctoken=t")
+
 	req = base
 	req.PageURL = srvURL + "/previews"
 	j := e.run(t, req)
